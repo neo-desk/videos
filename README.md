@@ -2,7 +2,7 @@
 
 Plays video with play/pause, seeking and volume. Plays any kind of video: on macOS the system's player (AVFoundation) plays what it reads, and `ffmpeg` with `ffplay` plays the rest (`.mkv`, `.webm`, `.avi` and so on), taking over too if the system gives up on a file. On Linux and Windows it is always `ffmpeg` and `ffplay`.
 
-Part of [Neo](https://github.com/neo-desk/toolkit), whose toolkit and shared parts it takes at the tag named in `Cargo.toml`.
+Part of [Neo](https://github.com/neo-desk/toolkit), whose toolkit and shared parts it takes at the revision named in `Cargo.toml`.
 
 ```sh
 cargo run                         # run it from here

@@ -15,8 +15,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use neo::prelude::*;
-use neo::{Color, Cx, CursorIcon, DrawCx, Event, EventCx, Image, Key, KeyEvent, Limits, PointerButton, Rect, Size, Status, Widget};
+use neo::{Color, Cx, Proxy, CursorIcon, DrawCx, Event, EventCx, Image, Key, KeyEvent, Limits, PointerButton, Rect, Size, Status, Widget};
+use neo_desktop::control::{Commands, Control};
 use neo_desktop::Desktop;
+use serde_json::json;
 
 use player::{Player, Status as PlayerStatus};
 
@@ -25,6 +27,8 @@ const SKIP: f64 = 5.0;
 
 struct Videos {
     desktop: Desktop,
+    /// Its commands, and the keys, rules and hooks of the settings files.
+    control: Control<Msg>,
     path: Option<PathBuf>,
     player: Option<Player>,
     frame: Option<Image>,
@@ -50,9 +54,36 @@ enum Msg {
     Skip(f64),
     Volume(f32),
     Mute,
+    /// Changes the volume by this much, from where it is.
+    VolumeBy(f32),
+    /// Opens this file to be watched, in place of the one open.
+    Open(PathBuf),
     Poll,
     /// The Settings entry and panel every Neo app has.
     Desktop(neo_desktop::DesktopMsg),
+}
+
+/// What Videos can be asked to do by name: from a key in its settings
+/// file, a hook, or `neo run videos.…`.
+fn commands() -> Commands<Msg> {
+    Commands::new("neo-videos", "videos")
+        .with("open", "PATH", "Opens the video at PATH and plays it.", |a| Ok(Msg::Open(a.path(0)?)))
+        .add("play-pause", "Plays the video, or pauses it.", || Msg::Toggle)
+        .with("seek", "SECONDS", "Goes to SECONDS from the start.", |a| Ok(Msg::Seek(a.number(0)? as f32)))
+        .add("start", "Goes back to the start.", || Msg::Seek(0.0))
+        .add("forward", "Skips five seconds ahead.", || Msg::Skip(SKIP))
+        .add("back", "Skips five seconds back.", || Msg::Skip(-SKIP))
+        .with("skip", "SECONDS", "Skips SECONDS ahead, or back if SECONDS is negative.", |a| Ok(Msg::Skip(a.number(0)?)))
+        .with("volume", "LEVEL", "Sets the volume, from 0 for silent to 1 for full.", |a| Ok(Msg::Volume(a.number(0)? as f32)))
+        .add("volume.up", "Turns the volume up a tenth.", || Msg::VolumeBy(0.1))
+        .add("volume.down", "Turns the volume down a tenth.", || Msg::VolumeBy(-0.1))
+        .add("mute", "Mutes the sound, or brings it back.", || Msg::Mute)
+        .event("opened", "path", "A video was opened.")
+        .event("played", "path, position", "The video started playing; position is in seconds.")
+        .event("paused", "path, position", "The video was paused before its end.")
+        .event("ended", "path", "The video played to its end.")
+        .event("failed", "path, error", "The video could not be played.")
+        .desktop(Msg::Desktop)
 }
 
 /// `1:05` or `1:02:05`.
@@ -63,15 +94,32 @@ fn clock(seconds: f64) -> String {
 
 impl Videos {
     fn new(path: Option<PathBuf>) -> Self {
-        let mut app = Self { desktop: Desktop::load(), path: None, player: None, frame: None, error: None, volume: 1.0, muted: false, position: 0.0, duration: None, playing: false, autoplay: false };
+        let mut app = Self { desktop: Desktop::load(), control: Control::new(commands()), path: None, player: None, frame: None, error: None, volume: 1.0, muted: false, position: 0.0, duration: None, playing: false, autoplay: false };
         if let Some(p) = path {
-            match Player::open(&p) {
-                Ok(player) => app.player = Some(player),
-                Err(e) => app.error = Some(e),
-            }
-            app.path = Some(p);
+            app.open(p);
         }
         app
+    }
+
+    /// Opens `path` in place of whatever was open, paused at its start.
+    fn open(&mut self, path: PathBuf) {
+        (self.frame, self.error, self.position, self.duration, self.playing) = (None, None, 0.0, None, false);
+        self.player = None;
+        match Player::open(&path) {
+            Ok(mut player) => {
+                // A file opened after another keeps the volume set for it.
+                if self.muted || self.volume < 1.0 {
+                    player.set_volume(if self.muted { 0.0 } else { self.volume });
+                }
+                self.player = Some(player);
+            }
+            Err(e) => self.error = Some(e),
+        }
+        self.path = Some(path);
+    }
+
+    fn path_text(&self) -> String {
+        self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
     }
 
     fn apply_volume(&mut self) {
@@ -86,6 +134,7 @@ impl Videos {
         let Some(p) = &mut self.player else { return };
         match p.status() {
             PlayerStatus::Failed(e) => {
+                self.control.emit("failed", json!({ "path": self.path.as_ref().map(|p| p.display().to_string()), "error": e }));
                 self.error = Some(e);
                 self.player = None;
                 self.playing = false;
@@ -100,7 +149,16 @@ impl Videos {
         }
         self.position = p.position();
         self.duration = p.duration();
-        self.playing = p.playing();
+        let was = std::mem::replace(&mut self.playing, p.playing());
+        if was != self.playing {
+            let (path, position) = (self.path_text(), self.position);
+            let at_end = self.duration.is_some_and(|d| position >= d - 0.05);
+            match (self.playing, at_end) {
+                (true, _) => self.control.emit("played", json!({ "path": path, "position": position })),
+                (false, true) => self.control.emit("ended", json!({ "path": path })),
+                (false, false) => self.control.emit("paused", json!({ "path": path, "position": position })),
+            }
+        }
     }
 }
 
@@ -133,6 +191,14 @@ impl App for Videos {
         self.playing = false;
     }
 
+    fn start(&mut self, proxy: Proxy<Msg>) {
+        self.control.start(proxy);
+        // The file it was started with, now that someone can hear of it.
+        if self.path.is_some() {
+            self.control.emit("opened", json!({ "path": self.path_text() }));
+        }
+    }
+
     fn subscriptions(&self) -> Vec<Subscription<Msg>> {
         let mut subs = vec![Desktop::subscription(Msg::Poll)];
         if self.player.is_some() {
@@ -144,6 +210,9 @@ impl App for Videos {
     }
 
     fn on_key(&self, k: &KeyEvent) -> Option<Msg> {
+        if let Some(m) = self.control.on_key(k, None) {
+            return Some(m);
+        }
         match &k.key {
             Key::Space | Key::Enter => Some(Msg::Toggle),
             Key::Left => Some(Msg::Skip(-SKIP)),
@@ -189,11 +258,24 @@ impl App for Videos {
                 self.muted = !self.muted;
                 self.apply_volume();
             }
+            Msg::VolumeBy(by) => {
+                self.volume = (self.volume + by).clamp(0.0, 1.0);
+                self.muted = false;
+                self.apply_volume();
+            }
+            Msg::Open(path) => {
+                let path = std::path::absolute(&path).unwrap_or(path);
+                self.open(path);
+                self.control.emit("opened", json!({ "path": self.path_text() }));
+                // Opened to be watched, as from Files.
+                self.autoplay = self.player.is_some();
+            }
             Msg::Desktop(m) => {
                 self.desktop.update(m);
             }
             Msg::Poll => {
                 self.desktop.poll();
+                self.control.poll();
             }
         }
         self.sync();
@@ -420,6 +502,26 @@ mod tests {
         assert_eq!(playing(), 0, "nothing is left playing it");
         assert!(h.app().player.is_none() && !h.app().playing);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn every_command_without_arguments_resolves() {
+        use neo_desktop::control::Invocation;
+        let all = commands();
+        for info in all.commands().filter(|i| i.args.is_empty()) {
+            assert!(all.resolve(&Invocation::new(&info.name)).is_ok(), "{} does not resolve", info.name);
+        }
+    }
+
+    #[test]
+    fn seek_and_skip_take_seconds() {
+        use neo_desktop::control::Invocation;
+        let all = commands();
+        let run = |v: serde_json::Value| all.resolve(&Invocation::from_value(&v).unwrap());
+        assert!(matches!(run(json!(["videos.seek", 90])), Ok(Msg::Seek(s)) if s == 90.0));
+        assert!(matches!(run(json!(["videos.skip", "-10"])), Ok(Msg::Skip(s)) if s == -10.0));
+        assert!(matches!(run(json!(["videos.open", "/tmp/clip.mp4"])), Ok(Msg::Open(p)) if p == std::path::Path::new("/tmp/clip.mp4")));
+        assert!(run(json!(["videos.volume", "loud"])).is_err(), "volume needs a number");
     }
 
     #[test]
