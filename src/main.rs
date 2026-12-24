@@ -9,8 +9,6 @@
 // Release builds on Windows open no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod player;
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,7 +21,7 @@ use neo_desktop::reactive::Shared;
 use neo_desktop::{Desktop, DesktopMsg};
 use serde_json::json;
 
-use player::{Player, Status as PlayerStatus};
+use neo_video::{Player, Screen, Status as PlayerStatus};
 
 /// How far the arrow keys skip, in seconds.
 const SKIP: f64 = 5.0;
@@ -408,7 +406,7 @@ impl Video {
     fn content(&self, sound: Sound) -> Element<Msg> {
         let body: Element<Msg> = match (&self.error, &self.player) {
             (Some(e), _) => message(icons::FILM, "This video can't be played", e.clone()),
-            (None, Some(p)) => Element::new(Screen { frame: self.frame.clone(), turns: p.turns() }),
+            (None, Some(p)) => Element::new(Screen::new(self.frame.clone(), p.turns(), Msg::Toggle)),
             (None, None) => message(icons::CLAPPERBOARD, "No video open", "Open a video from Files, or start Videos with a file.".into()),
         };
         let ready = self.player.is_some();
@@ -433,65 +431,6 @@ impl Video {
 fn message(glyph: neo::theme::Icon, title: &str, detail: String) -> Element<Msg> {
     let col = column().spacing(8.0).align(Align::Center).push(icon(glyph).size(36.0).tone(Tone::Faint)).push(text(title).role(TextRole::Strong)).push(container(text(detail).tone(Tone::Muted).align(Align::Center)).max_width(420.0));
     container(col).width(Length::Fill).height(Length::Fill).center().into()
-}
-
-/// Where a frame of `image` size is drawn in `bounds`: as large as fits, centred.
-fn fit(image: Size, bounds: Rect) -> Rect {
-    if image.w <= 0.0 || image.h <= 0.0 {
-        return bounds;
-    }
-    let scale = (bounds.w / image.w).min(bounds.h / image.h);
-    let (w, h) = (image.w * scale, image.h * scale);
-    Rect::new(bounds.x + (bounds.w - w) * 0.5, bounds.y + (bounds.h - h) * 0.5, w, h)
-}
-
-/// The picture: the current frame on black. A click plays or pauses.
-struct Screen {
-    frame: Option<Image>,
-    turns: u8,
-}
-
-impl Widget<Msg> for Screen {
-    fn width(&self) -> Length {
-        Length::Fill
-    }
-
-    fn height(&self) -> Length {
-        Length::Fill
-    }
-
-    fn layout(&mut self, _cx: &mut Cx, limits: Limits) -> Size {
-        limits.max
-    }
-
-    fn draw(&self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        cx.scene.fill(b, 0.0, Color::BLACK, None);
-        if let Some(frame) = &self.frame {
-            let (w, h) = (frame.width() as f32, frame.height() as f32);
-            // Turned on its side, the frame's height becomes its width.
-            let shown = if self.turns % 2 == 1 { Size::new(h, w) } else { Size::new(w, h) };
-            cx.scene.push_clip(b);
-            cx.scene.image_turned(frame, fit(shown, b), self.turns);
-            cx.scene.pop_clip();
-        }
-        cx.scene.push_layer();
-    }
-
-    fn event(&mut self, cx: &mut EventCx<Msg>, event: &Event) -> Status {
-        let b = cx.bounds();
-        match event {
-            Event::PointerMoved { pos } if b.contains(*pos) => {
-                cx.set_cursor(CursorIcon::Pointer);
-                Status::Ignored
-            }
-            Event::PointerPressed { pos, button: PointerButton::Primary } if b.contains(*pos) => {
-                cx.emit(Msg::Toggle);
-                Status::Captured
-            }
-            _ => Status::Ignored,
-        }
-    }
 }
 
 fn main() {
@@ -535,7 +474,7 @@ fn snapshots(dir: PathBuf, video: Option<PathBuf>) {
             h.app_mut().send(Msg::Volume(0.0));
             // Let it load, play for a moment, and report what happened.
             for _ in 0..80 {
-                player::pump(0.025);
+                neo_video::pump(0.025);
                 // A frame drawn small, only for the look at the player before it.
                 h.frame(Duration::from_millis(25), 0.1);
             }
@@ -615,7 +554,7 @@ mod tests {
         // With sound, so there is something to be left playing.
         let Some(path) = clip("closing", &["-f", "lavfi", "-i", "testsrc=duration=30:size=160x120:rate=12", "-f", "lavfi", "-i", "sine=frequency=440:duration=30", "-pix_fmt", "yuv420p", "-shortest"]) else { return };
         // The programs playing this file, by its name on their command lines.
-        let playing = || std::process::Command::new("pgrep").arg("-f").arg(path.file_name().unwrap()).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().count()).unwrap_or(0);
+        let playing = || neo_desktop::command("pgrep").arg("-f").arg(path.file_name().unwrap()).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().count()).unwrap_or(0);
         let mut app = Videos::new(Some(path.clone()));
         app.video.autoplay = true;
         let mut h = harness(app, Size::new(640.0, 480.0));
@@ -658,8 +597,14 @@ mod tests {
         h.frame(Duration::from_millis(16), 1.0);
         assert!(h.wants_frame(), "playing: frame after frame");
         // Each frame looks at the player, whose clock goes on.
-        std::thread::sleep(Duration::from_millis(100));
-        h.frame(Duration::from_millis(100), 1.0);
+        // (It starts with the first picture, which takes a busy computer a moment.)
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(50));
+            h.frame(Duration::from_millis(50), 1.0);
+            if state(&h, |v| v.position) > 0.05 {
+                break;
+            }
+        }
         assert!(state(&h, |v| v.position) > 0.05);
         h.app_mut().send(Msg::Toggle);
         assert!(looking() && !playing.sample());
@@ -710,16 +655,6 @@ mod tests {
         assert_eq!(clock(65.4), "1:05");
         assert_eq!(clock(3725.0), "1:02:05");
         assert_eq!(clock(-3.0), "0:00");
-    }
-
-    #[test]
-    fn fits_the_frame_in_the_screen() {
-        let screen = Rect::new(0.0, 0.0, 1000.0, 500.0);
-        // 16:9 in a wider screen: full height, bars left and right.
-        let r = fit(Size::new(1920.0, 1080.0), screen);
-        assert!((r.w - 888.889).abs() < 0.01 && (r.x - 55.556).abs() < 0.01 && r.h == 500.0 && r.y == 0.0, "{r:?}");
-        // A small clip is scaled up to fill what it can.
-        assert_eq!(fit(Size::new(100.0, 100.0), screen), Rect::new(250.0, 0.0, 500.0, 500.0));
     }
 
     #[test]
