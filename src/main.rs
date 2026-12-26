@@ -497,6 +497,14 @@ fn harness(app: Videos, size: Size) -> neo::testing::ReactiveHarness<Videos> {
 mod tests {
     use super::*;
 
+    /// NeoToolbox's Restart button. Videos holds nothing that a restart
+    /// would lose, so it restarts at once.
+    #[test]
+    fn neotoolbox_can_ask_videos_to_restart() {
+        use neo_desktop::control::Invocation;
+        assert!(matches!(commands().resolve(&Invocation::new("videos.updates.restart")), Ok(Msg::Desktop(DesktopMsg::Restart))));
+    }
+
     /// A test clip made with ffmpeg, where there is one; a kind it plays
     /// itself, so the test does not need the main thread's run loop.
     fn clip(name: &str, args: &[&str]) -> Option<PathBuf> {
