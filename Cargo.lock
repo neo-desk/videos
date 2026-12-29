@@ -1744,7 +1744,7 @@ dependencies = [
 [[package]]
 name = "neo"
 version = "0.1.9"
-source = "git+https://github.com/neo-desk/toolkit?rev=f986f398d90fb5853f09b21092e0f2d0bc09f9bc#f986f398d90fb5853f09b21092e0f2d0bc09f9bc"
+source = "git+https://github.com/neo-desk/toolkit?rev=ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad#ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad"
 dependencies = [
  "armature",
  "armature-render",
@@ -1754,7 +1754,7 @@ dependencies = [
 [[package]]
 name = "neo-desktop"
 version = "0.1.9"
-source = "git+https://github.com/neo-desk/toolkit?rev=f986f398d90fb5853f09b21092e0f2d0bc09f9bc#f986f398d90fb5853f09b21092e0f2d0bc09f9bc"
+source = "git+https://github.com/neo-desk/toolkit?rev=ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad#ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad"
 dependencies = [
  "chrono",
  "flate2",
@@ -1772,7 +1772,7 @@ dependencies = [
 [[package]]
 name = "neo-theme"
 version = "0.1.9"
-source = "git+https://github.com/neo-desk/toolkit?rev=f986f398d90fb5853f09b21092e0f2d0bc09f9bc#f986f398d90fb5853f09b21092e0f2d0bc09f9bc"
+source = "git+https://github.com/neo-desk/toolkit?rev=ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad#ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad"
 dependencies = [
  "armature-render",
 ]
@@ -1780,7 +1780,7 @@ dependencies = [
 [[package]]
 name = "neo-video"
 version = "0.1.9"
-source = "git+https://github.com/neo-desk/toolkit?rev=f986f398d90fb5853f09b21092e0f2d0bc09f9bc#f986f398d90fb5853f09b21092e0f2d0bc09f9bc"
+source = "git+https://github.com/neo-desk/toolkit?rev=ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad#ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad"
 dependencies = [
  "cc",
  "cpal",
@@ -1790,7 +1790,7 @@ dependencies = [
 
 [[package]]
 name = "neo-videos"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "neo",
  "neo-desktop",
@@ -1801,7 +1801,7 @@ dependencies = [
 [[package]]
 name = "neo-xtask"
 version = "0.1.9"
-source = "git+https://github.com/neo-desk/toolkit?rev=f986f398d90fb5853f09b21092e0f2d0bc09f9bc#f986f398d90fb5853f09b21092e0f2d0bc09f9bc"
+source = "git+https://github.com/neo-desk/toolkit?rev=ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad#ac72dcc12a93438ca3bfdf2fc0a20687002bf0ad"
 dependencies = [
  "armature-render",
  "neo-desktop",
@@ -4261,7 +4261,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "neo-theme",
  "neo-xtask",

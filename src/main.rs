@@ -16,7 +16,7 @@ use std::time::Duration;
 use neo::frp::{self, Behavior, Listener, Mut, Sink};
 use neo::prelude::*;
 use neo::{Color, Cx, CursorIcon, DrawCx, Event, EventCx, Image, Inputs, Key, KeyEvent, Limits, Outputs, PointerButton, Reactive, Rect, Size, Status, Widget};
-use neo_desktop::control::Commands;
+use neo_desktop::control::{Commands, Effect, Reply};
 use neo_desktop::reactive::Shared;
 use neo_desktop::{Desktop, DesktopMsg};
 use serde_json::json;
@@ -37,6 +37,8 @@ enum Msg {
     VolumeBy(f32),
     /// Opens this file to be watched, in place of the one open.
     Open(PathBuf),
+    /// `videos.status`, answered through its reply.
+    Status(Reply),
     /// The Settings entry and panel every Neo app has.
     Desktop(DesktopMsg),
 }
@@ -45,22 +47,35 @@ enum Msg {
 /// file, a hook, or `neo run videos.…`.
 fn commands() -> Commands<Msg> {
     Commands::new("neo-videos", "videos")
-        .with("open", "PATH", "Opens the video at PATH and plays it.", |a| Ok(Msg::Open(a.path(0)?)))
+        .with("open", "path: path", "Opens the video at the path and plays it.", |a| Ok(Msg::Open(a.path(0)?)))
+        .effect(Effect::Change)
         .add("play-pause", "Plays the video, or pauses it.", || Msg::Toggle)
-        .with("seek", "SECONDS", "Goes to SECONDS from the start.", |a| Ok(Msg::Seek(a.number(0)? as f32)))
+        .effect(Effect::Change)
+        .with("seek", "seconds: number", "Goes to that many seconds from the start.", |a| Ok(Msg::Seek(a.number(0)? as f32)))
+        .effect(Effect::Change)
         .add("start", "Goes back to the start.", || Msg::Seek(0.0))
+        .effect(Effect::Change)
         .add("forward", "Skips five seconds ahead.", || Msg::Skip(SKIP))
+        .effect(Effect::Change)
         .add("back", "Skips five seconds back.", || Msg::Skip(-SKIP))
-        .with("skip", "SECONDS", "Skips SECONDS ahead, or back if SECONDS is negative.", |a| Ok(Msg::Skip(a.number(0)?)))
-        .with("volume", "LEVEL", "Sets the volume, from 0 for silent to 1 for full.", |a| Ok(Msg::Volume(a.number(0)? as f32)))
+        .effect(Effect::Change)
+        .with("skip", "seconds: number", "Skips that many seconds ahead, or back if the number is negative.", |a| Ok(Msg::Skip(a.number(0)?)))
+        .effect(Effect::Change)
+        .with("volume", "level: number", "Sets the volume, from 0 for silent to 1 for full.", |a| Ok(Msg::Volume(a.number(0)? as f32)))
+        .effect(Effect::Change)
         .add("volume.up", "Turns the volume up a tenth.", || Msg::VolumeBy(0.1))
+        .effect(Effect::Change)
         .add("volume.down", "Turns the volume down a tenth.", || Msg::VolumeBy(-0.1))
+        .effect(Effect::Change)
         .add("mute", "Mutes the sound, or brings it back.", || Msg::Mute)
-        .event("opened", "path", "A video was opened.")
-        .event("played", "path, position", "The video started playing; position is in seconds.")
-        .event("paused", "path, position", "The video was paused before its end.")
-        .event("ended", "path", "The video played to its end.")
-        .event("failed", "path, error", "The video could not be played.")
+        .effect(Effect::Change)
+        .query("status", "", "{path?: path, playing: bool, position: number, duration?: number, volume: number, muted: bool, error?: text}", "The video open, if any: whether it plays, where it is and how long it is, in seconds, and why it can't be played if it can't. And the volume, from 0 to 1, and whether it is muted.", |_, reply| Ok(Msg::Status(reply)))
+        .effect(Effect::Read)
+        .event("opened", "path: path", "A video was opened.")
+        .event("played", "path: path, position: number", "The video started playing; position is in seconds.")
+        .event("paused", "path: path, position: number", "The video was paused before its end.")
+        .event("ended", "path: path", "The video played to its end.")
+        .event("failed", "path?: path, error: text", "The video could not be played.")
         .desktop(Msg::Desktop)
 }
 
@@ -374,6 +389,11 @@ impl Reactive for Videos {
         let started_on = io.started.snapshot(&video.map(|v| v.path.as_ref().map(|p| p.display().to_string())), |_, p| p).filter_map(|p| p);
         shared.emit(&started_on, "opened", |path| json!({ "path": path }));
 
+        // `videos.status`: the video and the sound as they stand.
+        let asked_status = io.ui.filter_map(|m| if let Msg::Status(r) = m { Some(r) } else { None });
+        let status = video.map_with(&sound, |v, s| json!({ "path": v.path, "playing": v.playing, "position": v.position, "duration": v.duration, "volume": s.volume, "muted": s.muted, "error": v.error }));
+        shared.answer(&asked_status, &status, |v| v.clone());
+
         // The view follows the video, and moves with time while it plays.
         let time = io.time.clone();
         let ticking = playing.map(move |p| if p { time.map(|_| ()) } else { Behavior::constant(()) }).switch();
@@ -502,7 +522,7 @@ mod tests {
     #[test]
     fn neotoolbox_can_ask_videos_to_restart() {
         use neo_desktop::control::Invocation;
-        assert!(matches!(commands().resolve(&Invocation::new("videos.updates.restart")), Ok(Msg::Desktop(DesktopMsg::Restart))));
+        assert!(matches!(commands().resolve(&Invocation::new("videos.updates.restart")), Ok(Msg::Desktop(DesktopMsg::RestartNow))));
     }
 
     /// A test clip made with ffmpeg, where there is one; a kind it plays
@@ -656,6 +676,60 @@ mod tests {
         assert!(matches!(run(json!(["videos.skip", "-10"])), Ok(Msg::Skip(s)) if s == -10.0));
         assert!(matches!(run(json!(["videos.open", "/tmp/clip.mp4"])), Ok(Msg::Open(p)) if p == std::path::Path::new("/tmp/clip.mp4")));
         assert!(run(json!(["videos.volume", "loud"])).is_err(), "volume needs a number");
+    }
+
+    #[test]
+    fn every_command_says_its_types_and_what_it_does() {
+        let all = commands();
+        for info in all.commands() {
+            assert!(info.params.is_some(), "{} has no types", info.name);
+            assert!(info.effect.is_some(), "{} does not say what it does", info.name);
+        }
+        for event in all.events() {
+            assert!(event.params.iter().all(|p| p.ty != neo_desktop::control::Type::Any), "{} has a field with no type", event.name);
+        }
+    }
+
+    #[test]
+    fn a_typed_command_refuses_a_bad_argument_with_a_reason() {
+        use neo_desktop::control::Invocation;
+        let all = commands();
+        let run = |v: serde_json::Value| all.resolve(&Invocation::from_value(&v).unwrap());
+        let why = run(json!(["videos.volume", "loud"])).expect_err("a volume is a number");
+        assert!(why.contains("argument 1 (level) should be a number"), "{why}");
+        let why = run(json!(["videos.seek", "1:05"])).expect_err("a seek is in seconds");
+        assert!(why.contains("argument 1 (seconds) should be a number"), "{why}");
+        let why = run(json!(["videos.open"])).expect_err("open needs a path");
+        assert!(why.contains("needs a path as its argument 1 (path)"), "{why}");
+    }
+
+    #[test]
+    fn the_status_query_answers_with_what_is_open_and_how_loud() {
+        use neo_desktop::control::Invocation;
+        let ask = |h: &mut neo::testing::ReactiveHarness<Videos>| {
+            let (m, answer) = h.app().handle().shared.control.with(|c| c.commands().resolve_asking(&Invocation::new("videos.status"))).unwrap();
+            h.app_mut().send(m);
+            answer.expect("videos.status is a query").wait().unwrap()
+        };
+        let size = Size::new(640.0, 480.0);
+        let mut h = harness(Videos::new(None), size);
+        assert_eq!(ask(&mut h), json!({ "playing": false, "position": 0.0, "volume": 1.0, "muted": false }));
+        h.app_mut().send(Msg::Volume(0.5));
+        h.app_mut().send(Msg::Mute);
+        assert_eq!(ask(&mut h), json!({ "playing": false, "position": 0.0, "volume": 0.5, "muted": true }));
+        // A video open, read and paused.
+        let Some(path) = clip("status", &["-f", "lavfi", "-i", "testsrc=duration=2:size=160x120:rate=12", "-pix_fmt", "yuv420p"]) else { return };
+        let mut h = harness(Videos::new(Some(path.clone())), size);
+        for _ in 0..50 {
+            if state(&h, |v| v.duration.is_some()) {
+                break;
+            }
+            look(&mut h);
+        }
+        let got = ask(&mut h);
+        assert_eq!((&got["path"], &got["playing"]), (&json!(path), &json!(false)), "{got}");
+        assert!((got["duration"].as_f64().unwrap() - 2.0).abs() < 0.2, "{got}");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
